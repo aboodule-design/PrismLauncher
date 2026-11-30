@@ -93,35 +93,14 @@ void LaunchController::decideAccount()
         m_accountToUse = accounts->at(instanceAccountIndex);
     }
 
-    if (!accounts->anyAccountIsValid()) {
-        // Tell the user they need to log in at least one account in order to play.
-        auto reply = CustomMessageBox::selectable(m_parentWidget, tr("No Accounts"),
-                                                  tr("In order to play Minecraft, you must have at least one Microsoft "
-                                                     "account which owns Minecraft logged in. "
-                                                     "Would you like to open the account manager to add an account now?"),
-                                                  QMessageBox::Information, QMessageBox::Yes | QMessageBox::No)
-                         ->exec();
-
-        if (reply == QMessageBox::Yes) {
-            // Open the account manager.
-            APPLICATION->ShowGlobalSettings(m_parentWidget, "accounts");
-        } else if (reply == QMessageBox::No) {
-            // Do not open "profile select" dialog.
-            return;
-        }
-    }
-
-    if (!m_accountToUse && accounts->anyAccountIsValid()) {
+    if (!m_accountToUse && accounts->count() > 0) {
         // If no default account is set, ask the user which one to use.
         ProfileSelectDialog selectDialog(tr("Which account would you like to use?"), ProfileSelectDialog::GlobalDefaultCheckbox,
                                          m_parentWidget);
 
         selectDialog.exec();
-
-        // Launch the instance with the selected account.
         m_accountToUse = selectDialog.selectedAccount();
 
-        // If the user said to use the account as default, do that.
         if (selectDialog.useAsGlobalDefault() && m_accountToUse) {
             accounts->setDefaultAccount(m_accountToUse);
         }
@@ -130,23 +109,29 @@ void LaunchController::decideAccount()
 
 LaunchDecision LaunchController::decideLaunchMode()
 {
-    if (!m_accountToUse || m_wantedLaunchMode == LaunchMode::Demo) {
+    if (m_wantedLaunchMode == LaunchMode::Demo) {
         m_actualLaunchMode = LaunchMode::Demo;
         return LaunchDecision::Continue;
     }
 
-    const auto* accounts = APPLICATION->accounts();
-    MinecraftAccountPtr accountToCheck = nullptr;
+    // Offline accounts do not require a Microsoft account or a licensed account.
+    if (!m_accountToUse || m_accountToUse->accountType() == AccountType::Offline) {
+        m_actualLaunchMode = LaunchMode::Offline;
+        return LaunchDecision::Continue;
+    }
 
-    if (m_accountToUse->accountType() != AccountType::Offline) {
-        accountToCheck = m_accountToUse->ownsMinecraft() ? m_accountToUse : nullptr;
-    } else if (const auto defaultAccount = accounts->defaultAccount(); defaultAccount && defaultAccount->ownsMinecraft()) {
-        accountToCheck = defaultAccount;
-    } else {
-        for (int i = 0; i < accounts->count(); i++) {
-            if (const auto account = accounts->at(i); account->ownsMinecraft()) {
-                accountToCheck = account;
-                break;
+    const auto* accounts = APPLICATION->accounts();
+    MinecraftAccountPtr accountToCheck = m_accountToUse->ownsMinecraft() ? m_accountToUse : nullptr;
+
+    if (!accountToCheck) {
+        if (const auto defaultAccount = accounts->defaultAccount(); defaultAccount && defaultAccount->ownsMinecraft()) {
+            accountToCheck = defaultAccount;
+        } else {
+            for (int i = 0; i < accounts->count(); i++) {
+                if (const auto account = accounts->at(i); account->ownsMinecraft()) {
+                    accountToCheck = account;
+                    break;
+                }
             }
         }
     }
@@ -243,7 +228,7 @@ QString LaunchController::askOfflineName(const QString& playerName, bool* ok)
             message = tr("Choose your demo mode player name");
             break;
         case LaunchMode::Offline:
-            if (m_wantedLaunchMode == LaunchMode::Normal) {
+            if (m_wantedLaunchMode == LaunchMode::Normal && m_accountToUse) {
                 auto netErr = m_accountToUse->accountData()->networkError;
                 if (Net::isServerError(netErr)) {
                     title = tr("Auth servers offline");
@@ -286,6 +271,20 @@ void LaunchController::login()
     }
     if (decision == LaunchDecision::Abort) {
         emitAborted();
+        return;
+    }
+
+    if (m_actualLaunchMode == LaunchMode::Offline && !m_accountToUse) {
+        bool ok = false;
+        const auto name = askOfflineName("Player", &ok);
+        if (!ok) {
+            emitAborted();
+            return;
+        }
+
+        m_session = std::make_shared<AuthSession>();
+        m_session->MakeOffline(name);
+        launchInstance();
         return;
     }
 
